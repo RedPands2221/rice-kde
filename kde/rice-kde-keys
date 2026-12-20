@@ -26,7 +26,7 @@ SHELL_KEYS = [
     ("cc", "Meta+N", "Control center", BIN + "rice-cc"),
     ("gamebar", "Meta+G", "Game bar", BIN + "rice-gamebar"),
     ("dashboard", "Meta+Alt+D", "Dashboard", BIN + "rice-dashboard open"),
-    ("lock", "Meta+L", "Lock the screen", BIN + "rice-lock"),
+    ("lock", "Meta+L", "Lock the screen", "loginctl lock-session"),   # caelestia's lock screen (kscreenlocker)
     ("clipboard", "Meta+V", "Clipboard", BIN + "rice-clip toggle"),
     ("browser", "Meta+B", "Web browser", BIN + "rice-browser open"),
     ("keys", "Meta+/", "These keys", BIN + "rice-keymap show"),
@@ -79,11 +79,32 @@ def apply():
         kw("kwin", name, "%s,%s,%s" % (ours, dflt, friendly))
     for comp, act in FREE:
         kw(comp, act, None)
+    # caelestia's own bar is off while the user's UI runs: its keys must not hold Meta+R/A/N/V
+    for comp in ("caelestia-shell", "caelestia", "quickshell"):
+        subprocess.run(["kwriteconfig6", "--file", "kglobalshortcutsrc", "--group", comp, "--key", "_k_friendly_name",
+                        "--delete"], check=False)
+        drop_group(comp)
     # the Meta key alone opens the shell's launcher, not Plasma's (plasmashell is off)
     subprocess.run(["kwriteconfig6", "--file", "kwinrc", "--group", "ModifierOnlyShortcuts", "--key", "Meta",
                     "org.kde.kglobalaccel,/component/services,org.kde.kglobalaccel.Component,invokeShortcut,"
                     "rice-key-launcher.desktop"], check=False)
     reload()
+
+
+def drop_group(comp):
+    """remove a whole [comp] group from kglobalshortcutsrc (kwriteconfig6 cannot drop a group)"""
+    f = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "kglobalshortcutsrc")
+    try:
+        lines = open(f).read().split("\n")
+    except OSError:
+        return
+    out, skip = [], False
+    for ln in lines:
+        if ln.startswith("["):
+            skip = ln.strip() == "[%s]" % comp
+        if not skip:
+            out.append(ln)
+    open(f, "w").write("\n".join(out))
 
 
 def remove():

@@ -1,26 +1,31 @@
 #!/usr/bin/env bash
-# rice-kde-restore: back to the normal KDE Plasma desktop (undoes what install.sh switched).
-#   rice-kde-restore            Plasma's panel back, the shell stopped, its keys and autostart removed
-#   rice-kde-restore --configs  the same, plus the KDE config files from the backup install.sh made
+# rice-kde-restore --caelestia   back to caelestia-kde's own shell
+# rice-kde-restore --plasma      back to plain KDE Plasma (runs caelestia-kde's uninstaller)
 set -uo pipefail
-BIN="$HOME/.local/bin"
-STATE="$HOME/.local/share/rice-kde"
+BIN="$HOME/.local/bin"; STATE="$HOME/.local/share/rice-kde"; UNITS="$HOME/.config/systemd/user"
+mode="${1:---caelestia}"
+case "$mode" in --caelestia|--plasma) ;; *) echo "użycie: rice-kde-restore --caelestia | --plasma"; exit 2;; esac
 
-echo "==> Zatrzymuję nowy shell"
-"$BIN/rice-desktop" stop >/dev/null 2>&1
-pkill -x awww-daemon 2>/dev/null
-rm -f "$HOME/.config/autostart/rice-kde.desktop"
+echo "==> Wyłączam Twój pulpit"
+rm -f "$STATE/switched" "$HOME/.config/autostart/rice-kde-keys.desktop"
+systemctl --user disable --now rice-shell.service 2>/dev/null
+systemctl --user stop rice-shell-test.service 2>/dev/null
 [ -x "$BIN/rice-kde-keys" ] && "$BIN/rice-kde-keys" remove
 
-if [ "${1:-}" = "--configs" ] && [ -f "$STATE/last-backup" ]; then
-  B="$(cat "$STATE/last-backup")"
-  echo "==> Przywracam ustawienia KDE z $B"
-  for f in "$B"/*rc "$B"/kdeglobals "$B"/*appletsrc; do [ -f "$f" ] && cp -a "$f" "$HOME/.config/"; done
+if [ "$mode" = --caelestia ]; then
+  systemctl --user start caelestia-shell.service
+  echo " ✓ Wrócił pasek Caelestii."
+  exit 0
 fi
 
-echo "==> Włączam panel Plasmy"
-systemctl --user unmask plasma-plasmashell.service >/dev/null 2>&1
-systemctl --user start plasma-plasmashell.service 2>/dev/null || (setsid plasmashell >/dev/null 2>&1 &)
-busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1
-rm -f "$STATE/switched"
-echo " ✓ Zwykła Plasma wróciła. Pliki shella zostały w ~/.config/quickshell (ponowna instalacja: install.sh)."
+echo "==> Odinstalowuję caelestia-kde (przywraca panel Plasmy i jej ekran blokady)"
+if [ -x "$STATE/caelestia/uninstall.sh" ] || [ -f "$STATE/caelestia/uninstall.sh" ]; then
+  bash "$STATE/caelestia/uninstall.sh" || echo " ! uninstall caelestia zakończył się błędem — sprawdź jego komunikaty"
+else
+  echo " ! Brak $STATE/caelestia/uninstall.sh — włączam samą Plasmę"
+  kwriteconfig6 --file plasmashellrc --group Shell --key ShellPackage --delete
+  systemctl --user restart plasma-plasmashell.service 2>/dev/null || (setsid plasmashell --replace >/dev/null 2>&1 &)
+fi
+rm -f "$UNITS/rice-shell.service" "$UNITS/caelestia-shell.service.d/rice.conf"
+systemctl --user daemon-reload
+echo " ✓ Zwykła Plasma. (Aktualizacji systemu z kroku 1 nie da się cofnąć.)"

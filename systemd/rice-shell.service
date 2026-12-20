@@ -1,0 +1,17 @@
+[Unit]
+Description=rice-kde: user Quickshell UI on the caelestia-kde engine
+PartOf=graphical-session.target
+After=graphical-session.target
+Conflicts=caelestia-shell.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+# crash loop: give the desktop back to caelestia's own shell
+OnFailure=caelestia-shell.service
+
+[Service]
+ExecStart=%h/.local/bin/rice-desktop-kde
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

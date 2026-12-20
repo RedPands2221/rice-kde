@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# rice-desktop-kde: starts the user's Quickshell UI on the caelestia-kde engine (run by rice-shell.service)
+export QML2_IMPORT_PATH="$HOME/.local/lib/qt6/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
+export PATH="$HOME/.local/bin:$PATH"
+export QT_LOGGING_RULES="${QT_LOGGING_RULES:-qt.qpa.wayland.textinput=false}"
+[ -n "${XDG_DATA_DIRS:-}" ] || XDG_DATA_DIRS="/usr/local/share:/usr/share"
+for d in "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share" /var/lib/flatpak/exports/share; do
+  case ":$XDG_DATA_DIRS:" in *":$d:"*) ;; *) [ -d "$d" ] && XDG_DATA_DIRS="$XDG_DATA_DIRS:$d" ;; esac
+done
+export XDG_DATA_DIRS
+"$HOME/.local/bin/desktop-set" edit off >/dev/null 2>&1
+exec qs -n -p "$HOME/.config/quickshell/rice-desktop"

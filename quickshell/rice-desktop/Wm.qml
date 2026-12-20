@@ -42,7 +42,7 @@ Singleton {
     // KWin sends a signal on every desktop change: read the state again, no polling
     Process {
         id: kWatch
-        running: wm.kwin
+        running: wm.kwin && !wm.cae
         command: ["busctl", "--user", "monitor", "--match",
                   "type='signal',sender='org.kde.KWin',interface='org.kde.KWin.VirtualDesktopManager'"]
         stdout: SplitParser { onRead: function(line) { if (line.indexOf("Member=") >= 0) kDebounce.restart() } }
@@ -50,7 +50,28 @@ Singleton {
     }
     Timer { id: kDebounce; interval: 60; onTriggered: wm.kRead() }
     Timer { id: kRestart; interval: 1500; onTriggered: if (wm.kwin) kWatch.running = true }
-    Component.onCompleted: if (kwin) kRead()
+    // Caelestia engine (caelestia-kde): its C++ KWin services when installed, else the busctl path above
+    property var cae: null
+    Connections {
+        target: wm.cae
+        ignoreUnknownSignals: true
+        function onActiveChanged() { wm.tick++ }
+        function onCountChanged() { wm.tick++ }
+        function onListChanged() { wm.tick++ }
+        function onActiveWinChanged() { wm.titleTick++ }
+    }
+    Component.onCompleted: {
+        if (!kwin) return
+        try {
+            cae = Qt.createQmlObject('import QtQuick\nimport Caelestia.Services\nQtObject {\n'
+                + ' readonly property var ws: KWinWorkspaceState\n readonly property var win: KWinActiveWindowBridge\n'
+                + ' readonly property int active: KWinWorkspaceState.activeId\n'
+                + ' readonly property int count: KWinWorkspaceState.workspaces.length\n'
+                + ' readonly property var list: KWinActiveWindowBridge.windowList\n'
+                + ' readonly property var activeWin: KWinActiveWindowBridge.activeWindow\n}', wm, "caelestia")
+        } catch (e) { cae = null }
+        if (!cae) kRead()
+    }
 
     // ---------- niri: what the event stream says ----------
     property var nWs: []                 // [{id, idx, name, output, is_active, is_focused, active_window_id}]
@@ -153,7 +174,7 @@ Singleton {
             const f = nWs.find(w => w.is_focused) || nWs.find(w => w.is_active && w.output === focusedOutput)
             return f ? f.idx : 1
         }
-        if (kwin) { tick; return kCurrent }
+        if (kwin) { tick; return cae ? cae.active : kCurrent }
         return Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.id : 1
     }
     // a workspace with windows on it
@@ -162,6 +183,7 @@ Singleton {
             const w = wm.nWs.find(x => x.idx === n && x.output === wm.focusedOutput)
             return !!(w && wm.occupiedMap[w.id])
         }
+        if (kwin && cae) { tick; return cae.win.windowsForWorkspace(n, false).length > 0 }
         if (kwin) return n === kCurrent && ToplevelManager.toplevels.values.length > 0
         const l = Hyprland.workspaces.values
         for (let i = 0; i < l.length; i++) if (l[i].id === n && l[i].toplevels && l[i].toplevels.values.length > 0) return true
@@ -176,7 +198,7 @@ Singleton {
             for (const w of l) if ((wm.occupiedMap[w.id] || w.is_active) && w.idx > m) m = w.idx
             return Math.min(m, 20)
         }
-        if (kwin) { tick; return Math.min(Math.max(m, kCount, kCurrent), 20) }
+        if (kwin) { tick; return Math.min(Math.max(m, cae ? cae.count : kCount, cae ? cae.active : kCurrent), 20) }
         const l = Hyprland.workspaces.values
         for (let i = 0; i < l.length; i++) if (l[i].id > m && l[i].id <= 20) m = l[i].id
         return m
@@ -187,6 +209,10 @@ Singleton {
         if (niri) {
             const w = nFocusWin !== null ? nWin[nFocusWin] : null
             return w ? { title: w.title || "", appId: w.app_id || "", floating: w.is_floating === true } : null
+        }
+        if (kwin && cae) {
+            const w = cae.activeWin
+            return w && w.title !== undefined ? { title: w.title || "", appId: w["class"] || "", floating: false } : null
         }
         if (kwin) {
             const a = ToplevelManager.activeToplevel
@@ -208,6 +234,11 @@ Singleton {
             const now = Date.now()
             if (now - lastGo < 220) return
             lastGo = now
+        }
+        if (kwin && cae) {
+            if (s === "e+1") return cae.ws.nextDesktop()
+            if (s === "e-1") return cae.ws.previousDesktop()
+            if (Number(s) >= 1 && Number(s) <= cae.count) return cae.ws.setDesktop(Number(s))
         }
         Quickshell.execDetached(["bash", "-c", "\"$HOME/.local/bin/ws-go\" \"$1\"", "_", s])
     }
