@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# rice-kde-restore: back to the normal KDE Plasma desktop (undoes what install.sh switched).
+#   rice-kde-restore            Plasma's panel back, the shell stopped, its keys and autostart removed
+#   rice-kde-restore --configs  the same, plus the KDE config files from the backup install.sh made
+set -uo pipefail
+BIN="$HOME/.local/bin"
+STATE="$HOME/.local/share/rice-kde"
+
+echo "==> Zatrzymuję nowy shell"
+"$BIN/rice-desktop" stop >/dev/null 2>&1
+pkill -x awww-daemon 2>/dev/null
+rm -f "$HOME/.config/autostart/rice-kde.desktop"
+[ -x "$BIN/rice-kde-keys" ] && "$BIN/rice-kde-keys" remove
+
+if [ "${1:-}" = "--configs" ] && [ -f "$STATE/last-backup" ]; then
+  B="$(cat "$STATE/last-backup")"
+  echo "==> Przywracam ustawienia KDE z $B"
+  for f in "$B"/*rc "$B"/kdeglobals "$B"/*appletsrc; do [ -f "$f" ] && cp -a "$f" "$HOME/.config/"; done
+fi
+
+echo "==> Włączam panel Plasmy"
+systemctl --user unmask plasma-plasmashell.service >/dev/null 2>&1
+systemctl --user start plasma-plasmashell.service 2>/dev/null || (setsid plasmashell >/dev/null 2>&1 &)
+busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1
+rm -f "$STATE/switched"
+echo " ✓ Zwykła Plasma wróciła. Pliki shella zostały w ~/.config/quickshell (ponowna instalacja: install.sh)."

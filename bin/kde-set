@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""kde-set: the KDE Plasma (KWin) side of hypr-set. Same commands, same JSON, so Settings works unchanged.
+
+hypr-set hands every call to this script when the shell runs on KWin.
+Window options go to kwinrc / kdeglobals (kwriteconfig6), keys to .desktop launchers + kglobalshortcutsrc,
+autostart to ~/.config/autostart, monitors to kscreen-doctor.
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+DIR = HOME + "/.config/rice"
+ST = DIR + "/kde.json"
+BIN = HOME + "/.local/bin"
+APPS = HOME + "/.local/share/applications"
+AUTO = HOME + "/.config/autostart"
+XKB = "/usr/share/X11/xkb/rules/evdev.lst"
+
+# the Hyprland option names Settings uses -> where KWin keeps the same idea
+#   key: (type, min, max, file, group, kde-key, to_kde, from_kde)
+SPEC = {
+    "general.border_size": ("int", 0, 6, "kwinrc", "org.kde.kdecoration2", "BorderSize",
+                            lambda v: ["None", "NoSides", "Tiny", "Normal", "Large", "VeryLarge", "Huge"][int(v)],
+                            lambda s: {"None": 0, "NoSides": 1, "Tiny": 2, "Normal": 3, "Large": 4,
+                                       "VeryLarge": 5, "Huge": 6}.get(s, 2)),
+    "decoration.blur.enabled": ("bool", 0, 1, "kwinrc", "Plugins", "blurEnabled",
+                                lambda v: "true" if v else "false", lambda s: s != "false"),
+    "decoration.blur.size": ("int", 1, 15, "kwinrc", "Effect-blur", "BlurStrength",
+                             lambda v: str(v), lambda s: int(s or 8)),
+    "decoration.blur.noise": ("float", 0, 1, "kwinrc", "Effect-blur", "NoiseStrength",
+                              lambda v: str(int(round(v * 14))), lambda s: round(int(s or 0) / 14.0, 2)),
+    "decoration.shadow.enabled": ("bool", 0, 1, "kwinrc", "org.kde.kdecoration2", "ShadowSize",
+                                  lambda v: "ShadowMedium" if v else "ShadowNone", lambda s: s != "ShadowNone"),
+    "decoration.inactive_opacity": ("float", 0.3, 1, "kwinrc", "Plugins", "translucencyEnabled",
+                                    lambda v: "true" if v < 0.999 else "false", lambda s: 0.9 if s == "true" else 1.0),
+    "input.natural_scroll": ("bool", 0, 1, "kcminputrc", "Libinput][Defaults", "NaturalScroll",
+                             lambda v: "true" if v else "false", lambda s: s == "true"),
+    "input.touchpad.natural_scroll": ("bool", 0, 1, "kcminputrc", "Libinput][Touchpad", "NaturalScroll",
+                                      lambda v: "true" if v else "false", lambda s: s != "false"),
+    "input.touchpad.tap-to-click": ("bool", 0, 1, "kcminputrc", "Libinput][Touchpad", "TapToClick",
+                                    lambda v: "true" if v else "false", lambda s: s != "false"),
+}
+DEFAULTS = {"general.border_size": 2, "decoration.blur.enabled": True, "decoration.blur.size": 8,
+            "decoration.blur.noise": 0.0, "decoration.shadow.enabled": True, "decoration.inactive_opacity": 1.0,
+            "input.natural_scroll": False, "input.touchpad.natural_scroll": True, "input.touchpad.tap-to-click": True}
+
+
+def die(msg):
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def sh(cmd, timeout=8):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except Exception:
+        return ""
+
+
+def groups(g):
+    """'A][B' -> ['--group', 'A', '--group', 'B'] (nested KConfig groups)"""
+    r = []
+    for x in g.split("]["):
+        r += ["--group", x]
+    return r
+
+
+def kread(f, g, k):
+    return sh(["kreadconfig6", "--file", f] + groups(g) + ["--key", k]).strip()
+
+
+def kwrite(f, g, k, v):
+    subprocess.run(["kwriteconfig6", "--file", f] + groups(g) + ["--key", k, str(v)], check=False)
+
+
+def busctl(*a):
+    return subprocess.run(["busctl", "--user"] + list(a), stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=6).returncode == 0
+
+
+def kwin_reconfigure():
+    try:
+        busctl("call", "org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure")
+    except Exception:
+        pass
+
+
+def load():
+    try:
+        s = json.load(open(ST))
+    except Exception:
+        s = {}
+    for k, d in (("binds", []), ("autostart", []), ("off", []), ("anim", {}), ("borders", {}), ("kbd", {})):
+        s.setdefault(k, d)
+    return s
+
+
+def save(s):
+    os.makedirs(DIR, exist_ok=True)
+    tmp = ST + ".tmp"
+    json.dump(s, open(tmp, "w"), indent=2)
+    os.replace(tmp, ST)
+
+
+# ---------- window options ----------
+def getopt(key):
+    t, lo, hi, f, g, k, to, frm = SPEC[key]
+    raw = kread(f, g, k)
+    return frm(raw) if raw else DEFAULTS[key]
+
+
+def cmd_state():
+    s = load()
+    anim = kread("kdeglobals", "KDE", "AnimationDurationFactor")
+    try:
+        speed = int(round(100 / float(anim))) if anim and float(anim) > 0 else 100
+    except ValueError:
+        speed = 100
+    print(json.dumps({
+        "opts": {k: getopt(k) for k in SPEC}, "shadow_int": s.get("shadow_int", 60),
+        "borders": {"mode": s["borders"].get("mode", "wallpaper"), "active": s["borders"].get("active", "#F6F5F4"),
+                    "inactive": s["borders"].get("inactive", "#444444")},
+        "anim": {"enabled": anim != "0", "speed": speed, "style": s["anim"].get("style", "calm")},
+        "wm": "kwin",
+    }))
+
+
+def cmd_set(key, raw):
+    spec = SPEC.get(key)
+    if not spec:
+        # a Hyprland-only option (gaps, rounding...): KWin has no such knob, say so instead of failing
+        print("KWin has no such setting: " + key)
+        return
+    t, lo, hi, f, g, k, to, frm = spec
+    if t == "bool":
+        v = raw.lower() in ("1", "true", "on", "yes")
+    elif t == "int":
+        v = int(round(min(max(float(raw), lo), hi)))
+    else:
+        v = round(min(max(float(raw), lo), hi), 3)
+    kwrite(f, g, k, to(v))
+    kwin_reconfigure()
+
+
+def cmd_anim_enabled(v):
+    kwrite("kdeglobals", "KDE", "AnimationDurationFactor", "1" if v == "on" else "0")
+    kwin_reconfigure()
+
+
+def cmd_anim_speed(v):
+    pct = max(10, min(400, int(float(v))))
+    kwrite("kdeglobals", "KDE", "AnimationDurationFactor", "%.2f" % (100.0 / pct))
+    kwin_reconfigure()
+
+
+def cmd_anim_style(v):
+    s = load()
+    s["anim"]["style"] = v
+    save(s)
+
+
+def cmd_border_mode(m):
+    s = load()
+    s["borders"]["mode"] = m
+    save(s)
+
+
+def cmd_border_color(which, color):
+    s = load()
+    s["borders"][which] = color
+    save(s)
+    if s["borders"].get("mode") == "custom" and which == "active":
+        h = color.lstrip("#")[:6]
+        kwrite("kdeglobals", "WM", "activeBackground", "%d,%d,%d" % tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)))
+        kwin_reconfigure()
+
+
+def cmd_shadow_intensity(v):
+    s = load()
+    s["shadow_int"] = int(float(v))
+    save(s)
+    kwrite("kwinrc", "org.kde.kdecoration2", "ShadowStrength", int(float(v) * 2.55))
+    kwin_reconfigure()
+
+
+def cmd_reload():
+    kwin_reconfigure()
+
+
+# ---------- keys: a .desktop launcher per key, the key in kglobalshortcutsrc ----------
+MOD = {"SUPER": "Meta", "WIN": "Meta", "META": "Meta", "MOD4": "Meta", "SHIFT": "Shift", "CTRL": "Ctrl",
+       "CONTROL": "Ctrl", "ALT": "Alt", "MOD1": "Alt"}
+ORDER = ["Meta", "Ctrl", "Alt", "Shift"]
+
+
+def canon_keys(keys):
+    """'super+shift+f' / 'SUPER + SHIFT + F' -> 'Meta+Shift+F' (how KDE writes a key)"""
+    parts = [p.strip() for p in keys.split("+") if p.strip()]
+    if not parts:
+        die("bad keys")
+    mods = []
+    for p in parts[:-1]:
+        m = MOD.get(p.upper())
+        if not m:
+            die("bad modifier: " + p)
+        if m not in mods:
+            mods.append(m)
+    mods.sort(key=ORDER.index)
+    k = parts[-1]
+    k = k.upper() if len(k) == 1 else k[:1].upper() + k[1:]
+    return "+".join(mods + [k])
+
+
+# what the Keybinds presets give on Hyprland -> the KWin shortcut that does the same
+KWIN_ACTIONS = {
+    r"fullscreen\s*0|window\.fullscreen\(\)": "Window Fullscreen",
+    r"fullscreen\s*1|maximize": "Window Maximize",
+    r"killactive|window\.close": "Window Close",
+    r"togglefloating|window\.float": "Window Maximize",
+    r"\bpin\b|window\.pin": "Window On All Desktops",
+}
+
+
+def kde_cmd(cmd):
+    if "hyprctl" in cmd or cmd.strip() in ("killactive", "togglefloating", "pin", "fullscreen"):
+        for rx, name in KWIN_ACTIONS.items():
+            if re.search(rx, cmd):
+                return "%s/rice-wm kwin-shortcut '%s'" % (BIN, name)
+    return cmd
+
+
+def launcher(i):
+    return "rice-bind-%d.desktop" % i
+
+
+def write_binds(s):
+    os.makedirs(APPS, exist_ok=True)
+    for f in glob.glob(APPS + "/rice-bind-*.desktop"):
+        name = os.path.basename(f)
+        os.remove(f)
+        subprocess.run(["kwriteconfig6", "--file", "kglobalshortcutsrc", "--group", "services", "--group", name,
+                        "--key", "_launch", "--delete"], check=False)
+    for i, b in enumerate(s["binds"]):
+        name = launcher(i)
+        with open(os.path.join(APPS, name), "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=Rice: %s\nExec=sh -c %s\nNoDisplay=true\n"
+                    "X-KDE-GlobalAccel-CommandShortcut=true\n" % (b["cmd"][:40], json.dumps(kde_cmd(b["cmd"]))))
+        kwrite("kglobalshortcutsrc", "services][" + name, "_launch", b["keys"])
+    subprocess.run(["kbuildsycoca6"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def cmd_binds():
+    s = load()
+    act = []
+    try:
+        cur = None
+        for ln in open(HOME + "/.config/kglobalshortcutsrc"):
+            ln = ln.strip()
+            if ln.startswith("["):
+                cur = ln.strip("[]")
+            elif "=" in ln and cur and not ln.startswith("_k_friendly_name"):
+                k, v = ln.split("=", 1)
+                key = v.split(",")[0].replace("\\t", " / ")
+                if key and key != "none":
+                    act.append("%s  ->  %s: %s" % (key, cur, k))
+    except Exception:
+        pass
+    print(json.dumps({"custom": s["binds"], "active": act[:160], "off": s["off"]}))
+
+
+def cmd_bind_add(keys, cmd):
+    if not re.match(r"^[A-Za-z0-9_+ .:-]+$", keys) or not cmd.strip():
+        die("bad keys or command")
+    keys = canon_keys(keys)
+    s = load()
+    s["binds"] = [b for b in s["binds"] if b["keys"] != keys]
+    s["binds"].append({"keys": keys, "cmd": cmd})
+    save(s)
+    write_binds(s)
+    print(json.dumps({"keys": keys}))
+
+
+def cmd_bind_del(idx):
+    s = load()
+    i = int(idx)
+    if 0 <= i < len(s["binds"]):
+        s["binds"].pop(i)
+        save(s)
+        write_binds(s)
+
+
+def cmd_keycheck(mode=None):
+    print(json.dumps({"conflicts": []}))
+
+
+# ---------- autostart ----------
+def auto_file(i):
+    return os.path.join(AUTO, "rice-auto-%d.desktop" % i)
+
+
+def write_autostart(s):
+    os.makedirs(AUTO, exist_ok=True)
+    for f in glob.glob(AUTO + "/rice-auto-*.desktop"):
+        os.remove(f)
+    for i, c in enumerate(s["autostart"]):
+        with open(auto_file(i), "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=Rice autostart %d\nExec=sh -c %s\n" % (i, json.dumps(c)))
+
+
+def cmd_autostart():
+    s = load()
+    items = []
+    for i, f in enumerate(sorted(glob.glob(AUTO + "/*.desktop")), 1):
+        if os.path.basename(f).startswith("rice-auto-"):
+            continue
+        txt = open(f, errors="ignore").read()
+        m = re.search(r"^Exec=(.*)$", txt, re.M)
+        hidden = re.search(r"^Hidden=true", txt, re.M)
+        items.append({"line": i, "enabled": not hidden, "cmd": (m.group(1) if m else os.path.basename(f))})
+    print(json.dumps({"main": items, "custom": s["autostart"]}))
+
+
+def cmd_autostart_add(c):
+    if not c.strip():
+        die("empty command")
+    s = load()
+    s["autostart"].append(c.strip())
+    save(s)
+    write_autostart(s)
+
+
+def cmd_autostart_del(idx):
+    s = load()
+    i = int(idx)
+    if 0 <= i < len(s["autostart"]):
+        s["autostart"].pop(i)
+        save(s)
+        write_autostart(s)
+
+
+def cmd_autostart_toggle(line):
+    files = [f for f in sorted(glob.glob(AUTO + "/*.desktop")) if not os.path.basename(f).startswith("rice-auto-")]
+    n = int(line)
+    if not 1 <= n <= len(files):
+        die("bad line")
+    f = files[n - 1]
+    txt = open(f).read()
+    if re.search(r"^Hidden=true", txt, re.M):
+        txt = re.sub(r"^Hidden=true\n?", "", txt, flags=re.M)
+    else:
+        txt = txt.rstrip("\n") + "\nHidden=true\n"
+    open(f, "w").write(txt)
+
+
+# ---------- keyboard ----------
+def xkb_sections():
+    sec, cur = {}, None
+    try:
+        for ln in open(XKB):
+            if ln.startswith("! "):
+                cur = ln[2:].strip()
+                sec[cur] = []
+            elif cur and ln.strip():
+                sec[cur].append(ln.rstrip("\n"))
+    except Exception:
+        pass
+    return sec
+
+
+def cmd_kbd_state():
+    s = load()
+    lay = kread("kxkbrc", "Layout", "LayoutList") or "us"
+    var = kread("kxkbrc", "Layout", "VariantList")
+    sec = xkb_sections()
+    cnt = {}
+    for ln in sec.get("variant", []):
+        m = re.match(r"\s*\S+\s+(\S+):", ln)
+        if m:
+            cnt[m.group(1)] = cnt.get(m.group(1), 0) + 1
+    all_ = []
+    for ln in sec.get("layout", []):
+        m = re.match(r"\s*(\S+)\s+(.*)$", ln)
+        if m:
+            all_.append({"id": m.group(1), "name": m.group(2).strip(), "n": cnt.get(m.group(1), 0)})
+    active = json.loads(sh([BIN + "/rice-wm", "kbd"]) or "{}").get("active", "")
+    print(json.dumps({"layouts": [x for x in lay.split(",") if x], "active": active,
+                      "variants": var.split(","), "options": kread("kxkbrc", "Layout", "Options"), "all": all_}))
+
+
+def cmd_kbd_set(layouts):
+    kwrite("kxkbrc", "Layout", "Use", "true")
+    kwrite("kxkbrc", "Layout", "LayoutList", layouts)
+    busctl("emit", "/Layouts", "org.kde.keyboard", "reloadConfig")
+
+
+def cmd_kbd_options(opts):
+    kwrite("kxkbrc", "Layout", "Options", opts)
+    kwrite("kxkbrc", "Layout", "ResetOldOptions", "true")
+    busctl("emit", "/Layouts", "org.kde.keyboard", "reloadConfig")
+
+
+def cmd_kbd_next():
+    sh([BIN + "/rice-wm", "kbd-next"])
+
+
+def cmd_kbd_variants(layout):
+    out = []
+    for ln in xkb_sections().get("variant", []):
+        m = re.match(r"\s*(\S+)\s+(\S+):\s*(.*)$", ln)
+        if m and m.group(2) == layout:
+            out.append({"id": m.group(1), "name": m.group(3).strip()})
+    print(json.dumps(out))
+
+
+def cmd_kbd_remember():
+    pass
+
+
+# ---------- monitors (kscreen-doctor) ----------
+ROT = {1: 0, 2: 1, 4: 2, 8: 3}         # kscreen rotation -> Hyprland transform number Settings uses
+ROT_NAME = {0: "none", 1: "left", 2: "inverted", 3: "right"}
+
+
+def kscreen():
+    try:
+        return json.loads(sh(["kscreen-doctor", "-j"])).get("outputs", [])
+    except Exception:
+        return []
+
+
+def cmd_monitors():
+    out = []
+    for o in kscreen():
+        modes = {}
+        for m in o.get("modes", []):
+            sz = m.get("size", {})
+            res = "%dx%d" % (sz.get("width", 0), sz.get("height", 0))
+            r = "%.2f" % m.get("refreshRate", 60)
+            modes.setdefault(res, [])
+            if r not in modes[res]:
+                modes[res].append(r)
+        cur = next((m for m in o.get("modes", []) if m.get("id") == o.get("currentModeId")), {})
+        sz = cur.get("size", {})
+        lst = [{"res": r, "rates": sorted(v, key=lambda x: -float(x))} for r, v in modes.items()]
+        lst.sort(key=lambda e: -int(e["res"].split("x")[0]) * int(e["res"].split("x")[1]))
+        pos = o.get("pos", {})
+        out.append({"name": o.get("name", ""), "width": sz.get("width", 0), "height": sz.get("height", 0),
+                    "rate": "%.2f" % cur.get("refreshRate", 60), "scale": o.get("scale", 1),
+                    "x": pos.get("x", 0), "y": pos.get("y", 0), "modes": lst,
+                    "transform": ROT.get(o.get("rotation", 1), 0), "disabled": not o.get("enabled", True),
+                    "description": o.get("name", "")})
+    print(json.dumps(out))
+
+
+def cmd_monitor_apply(name, res, rate, scale):
+    mode = "%s@%s" % (res, int(round(float(rate))))
+    r = subprocess.run(["kscreen-doctor", "output.%s.mode.%s" % (name, mode), "output.%s.scale.%s" % (name, scale)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        die(r.stderr.strip() or "kscreen-doctor failed")
+
+
+def cmd_monitor_set(name, key, value):
+    if key == "rotate":
+        subprocess.run(["kscreen-doctor", "output.%s.rotation.%s" % (name, ROT_NAME.get(int(value), "none"))])
+    elif key == "enabled":
+        if value == "off" and sum(1 for o in kscreen() if o.get("enabled")) <= 1:
+            die("this is the only screen that is on")
+        subprocess.run(["kscreen-doctor", "output.%s.%s" % (name, "enable" if value == "on" else "disable")])
+    elif key == "position":
+        x, y = value.split(",")
+        subprocess.run(["kscreen-doctor", "output.%s.position.%s,%s" % (name, x, y)])
+
+
+def nothing(*a):
+    """KDE keeps this itself (System Settings asks before keeping a new screen mode)"""
+    return
+
+
+def main(a):
+    cmds = {
+        "state": (0, cmd_state), "set": (2, cmd_set), "border-mode": (1, cmd_border_mode),
+        "border-color": (2, cmd_border_color), "anim-enabled": (1, cmd_anim_enabled),
+        "anim-speed": (1, cmd_anim_speed), "anim-style": (1, cmd_anim_style), "binds": (0, cmd_binds),
+        "bind-add": (2, cmd_bind_add), "bind-del": (1, cmd_bind_del), "keycheck": (0, cmd_keycheck),
+        "keycheck-fix": (0, lambda: cmd_keycheck("fix")), "autostart": (0, cmd_autostart),
+        "autostart-add": (1, cmd_autostart_add), "autostart-del": (1, cmd_autostart_del),
+        "autostart-toggle": (1, cmd_autostart_toggle), "monitors": (0, cmd_monitors),
+        "monitor-apply": (4, cmd_monitor_apply), "monitor-set": (3, cmd_monitor_set),
+        "monitor-keep": (0, nothing), "monitor-revert": (0, nothing), "monitor-save-all": (0, nothing),
+        "monitor-layout": (1, nothing), "monitor-guard": (1, nothing),
+        "reload": (0, cmd_reload), "regen": (0, cmd_reload), "reset-all": (0, nothing),
+        "kbd-state": (0, cmd_kbd_state), "kbd-set": (1, cmd_kbd_set), "kbd-options": (1, cmd_kbd_options),
+        "kbd-next": (0, cmd_kbd_next), "kbd-variants": (1, cmd_kbd_variants), "kbd-remember": (0, cmd_kbd_remember),
+        "shadow-intensity": (1, cmd_shadow_intensity),
+    }
+    c = a[1] if len(a) > 1 else ""
+    if c not in cmds:
+        die("usage: kde-set " + "|".join(sorted(cmds)))
+    n, fn = cmds[c]
+    args = a[2:]
+    if len(args) < n:
+        die("%s needs %d argument(s)" % (c, n))
+    fn(*args[:n]) if n else fn()
+
+
+if __name__ == "__main__":
+    main(sys.argv)

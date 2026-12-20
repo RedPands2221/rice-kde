@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# hyprctl shim (rice-kde): on KDE Plasma there is no Hyprland, but some rice scripts still ask it.
+# Real Hyprland running -> pass through to the real hyprctl. Otherwise -> empty answer, exit 1,
+# which the scripts already treat as "nothing to show" instead of crashing.
+for real in /usr/bin/hyprctl /usr/local/bin/hyprctl; do
+  if [ -x "$real" ] && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then exec "$real" "$@"; fi
+done
+case " $* " in
+  *" -j "*|*" -j"|"-j "*) case "$*" in *clients*|*monitors*|*workspaces*|*binds*|*layers*) echo "[]";; *) echo "{}";; esac ;;
+esac
+exit 1

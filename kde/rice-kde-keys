@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""rice-kde-keys: the shell's keys on KDE Plasma (the same ones rice-keys.lua sets on Hyprland).
+
+  rice-kde-keys apply     write the keys (shell actions as launchers, window/desktop keys as KWin shortcuts)
+  rice-kde-keys remove    take the shell's keys away again (KWin keys back to KDE's defaults)
+
+Alt + Tab stays KWin's own switcher: the shell's one needs Hyprland's "let go of Alt" event.
+"""
+import glob
+import os
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+BIN = HOME + "/.local/bin/"
+APPS = HOME + "/.local/share/applications"
+
+# id, keys (KDE spelling), name, command
+SHELL_KEYS = [
+    ("terminal", "Meta+Return", "Terminal", BIN + "rice-term"),
+    ("launcher", "Meta+R", "Launcher", BIN + "rice-launch"),
+    ("files", "Meta+E", "Files", "xdg-open " + HOME),
+    ("settings", "Meta+U", "Settings", BIN + "rice-settings"),
+    ("wallpaper", "Meta+W", "Wallpapers", BIN + "rice-dashboard wallpaper"),
+    ("quick", "Meta+A", "Quick switches", BIN + "rice-dashboard open control"),
+    ("cc", "Meta+N", "Control center", BIN + "rice-cc"),
+    ("gamebar", "Meta+G", "Game bar", BIN + "rice-gamebar"),
+    ("dashboard", "Meta+Alt+D", "Dashboard", BIN + "rice-dashboard open"),
+    ("lock", "Meta+L", "Lock the screen", BIN + "rice-lock"),
+    ("clipboard", "Meta+V", "Clipboard", BIN + "rice-clip toggle"),
+    ("browser", "Meta+B", "Web browser", BIN + "rice-browser open"),
+    ("keys", "Meta+/", "These keys", BIN + "rice-keymap show"),
+    ("taskview", "Meta+Tab", "Task view", BIN + "rice-taskview overview"),
+    ("widgets", "Meta+Alt+W", "Edit desktop widgets", BIN + "desktop-set edit toggle"),
+    ("shot", "Print", "Screenshot tool", BIN + "rice-hotcorner shot region"),
+    ("shotfull", "Shift+Print", "Screenshot of the screen", BIN + "rice-hotcorner shot full"),
+    ("shot2", "Meta+Shift+S", "Screenshot tool (2)", BIN + "rice-hotcorner shot region"),
+    ("record", "Meta+Shift+R", "Record", BIN + "rice-hotcorner record region"),
+    ("minimize", "Meta+H", "Minimize", BIN + "rice-wm kwin-shortcut 'Window Minimize'"),
+]
+
+# KWin's own actions: name in kglobalshortcutsrc [kwin] -> (our key, KDE's default key, friendly name)
+KWIN_KEYS = {
+    "Window Close": ("Meta+Q", "Alt+F4", "Close Window"),
+    "Window Fullscreen": ("Meta+Shift+F", "none", "Make Window Fullscreen"),
+    "Window Maximize": ("Meta+Ctrl+F", "Meta+PgUp", "Maximize Window"),
+    "Window Minimize": ("Meta+H", "Meta+PgDown", "Minimize Window"),
+    "Window On All Desktops": ("Meta+P", "none", "Keep Window on All Desktops"),
+    "ShowDesktopGrid": ("none", "Meta+F8", "Show Desktop Grid"),
+}
+for n in range(1, 11):
+    k = str(n % 10)
+    KWIN_KEYS["Switch to Desktop %d" % n] = ("Meta+" + k, "Ctrl+F%d" % n if n <= 4 else "none",
+                                             "Switch to Desktop %d" % n)
+    KWIN_KEYS["Window to Desktop %d" % n] = ("Meta+" + "!@#$%^&*()"[n - 1], "none",   # Super+Shift+N, as KDE writes it
+                                             "Window to Desktop %d" % n)
+# Klipper (Meta+V) and the Overview (Meta+Tab... W) would take the shell's keys: give them back to the shell
+FREE = [("plasmashell", "show-on-mouse-pos"), ("org_kde_powerdevil", "Toggle Keyboard Backlight")]
+
+
+def kw(group, key, value):
+    cmd = ["kwriteconfig6", "--file", "kglobalshortcutsrc"]
+    for g in group.split("]["):
+        cmd += ["--group", g]
+    cmd += ["--key", key]
+    cmd += (["--delete"] if value is None else [value])
+    subprocess.run(cmd, check=False)
+
+
+def apply():
+    os.makedirs(APPS, exist_ok=True)
+    for i, keys, name, cmd in SHELL_KEYS:
+        f = "rice-key-%s.desktop" % i
+        with open(os.path.join(APPS, f), "w") as h:
+            h.write("[Desktop Entry]\nType=Application\nName=Rice: %s\nExec=sh -c \"%s\"\nNoDisplay=true\n"
+                    "X-KDE-GlobalAccel-CommandShortcut=true\nX-KDE-Shortcuts=%s\n" % (name, cmd.replace('"', '\\"'), keys))
+        kw("services][" + f, "_launch", keys)
+    for name, (ours, dflt, friendly) in KWIN_KEYS.items():
+        kw("kwin", name, "%s,%s,%s" % (ours, dflt, friendly))
+    for comp, act in FREE:
+        kw(comp, act, None)
+    # the Meta key alone opens the shell's launcher, not Plasma's (plasmashell is off)
+    subprocess.run(["kwriteconfig6", "--file", "kwinrc", "--group", "ModifierOnlyShortcuts", "--key", "Meta",
+                    "org.kde.kglobalaccel,/component/services,org.kde.kglobalaccel.Component,invokeShortcut,"
+                    "rice-key-launcher.desktop"], check=False)
+    reload()
+
+
+def remove():
+    for f in glob.glob(APPS + "/rice-key-*.desktop"):
+        kw("services][" + os.path.basename(f), "_launch", None)
+        os.remove(f)
+    for name, (ours, dflt, friendly) in KWIN_KEYS.items():
+        kw("kwin", name, "%s,%s,%s" % (dflt, dflt, friendly))
+    subprocess.run(["kwriteconfig6", "--file", "kwinrc", "--group", "ModifierOnlyShortcuts", "--key", "Meta",
+                    "--delete"], check=False)
+    reload()
+
+
+def reload():
+    subprocess.run(["kbuildsycoca6"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    for c in (["busctl", "--user", "call", "org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure"],):
+        subprocess.run(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+if __name__ == "__main__":
+    a = sys.argv[1] if len(sys.argv) > 1 else ""
+    if a == "apply":
+        apply()
+    elif a == "remove":
+        remove()
+    else:
+        print(__doc__)
+        sys.exit(2)
