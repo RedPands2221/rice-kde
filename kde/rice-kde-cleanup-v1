@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# rice-kde-cleanup-v1: removes what the FIRST rice-kde installer (without caelestia) set up, so the
+# caelestia-based version can be installed. Safe to run when v1 was never installed (does nothing).
+set -uo pipefail
+BIN="$HOME/.local/bin"; STATE="$HOME/.local/share/rice-kde"
+[ -f "$STATE/version" ] && exit 0                     # already the new version
+
+found=0
+[ -f "$HOME/.config/autostart/rice-kde.desktop" ] && found=1
+[ -f "$STATE/switched" ] && found=1
+[ "$(systemctl --user is-enabled plasma-plasmashell.service 2>/dev/null)" = masked ] && found=1
+ls "$HOME/.local/share/applications"/rice-key-*.desktop >/dev/null 2>&1 && found=1
+[ "$found" -eq 1 ] || exit 0
+
+echo "==> Usuwam starą wersję rice-kde (bez Caelestii)"
+# 1. old shell and its wallpaper daemon
+[ -x "$BIN/rice-desktop" ] && "$BIN/rice-desktop" stop >/dev/null 2>&1
+pkill -f 'qs .*quickshell/rice-desktop' 2>/dev/null
+pkill -x awww-daemon 2>/dev/null
+# 2. old autostart and the "switched" flag (in v2 that flag turns caelestia's bar off)
+rm -f "$HOME/.config/autostart/rice-kde.desktop" "$STATE/switched"
+# 3. old keys back to KDE defaults
+[ -x "$BIN/rice-kde-keys" ] && "$BIN/rice-kde-keys" remove >/dev/null 2>&1
+rm -f "$HOME/.local/share/applications"/rice-key-*.desktop
+# 4. Plasma's panel back (caelestia needs plasmashell: it draws the wallpaper)
+systemctl --user unmask plasma-plasmashell.service >/dev/null 2>&1
+systemctl --user start plasma-plasmashell.service >/dev/null 2>&1 || (setsid plasmashell >/dev/null 2>&1 &)
+# 5. keep the wallpapers v1 downloaded (~290 MB) instead of downloading them again
+if [ -n "$(ls -A "$HOME/Pictures/Wallpapers" 2>/dev/null)" ]; then
+  mkdir -p "$STATE"; echo "$HOME/Pictures/Wallpapers" > "$STATE/walls-dir"
+fi
+echo " ✓ Stara wersja usunięta (tapety i kopie zapasowe zostały)"

@@ -18,6 +18,15 @@ Installer ma **dwie zgody**:
    usunięcie paneli Plasmy) i czeka na `TAK`. Caelestia jest pobierana w przypiętej, sprawdzonej wersji.
 2. Pokazuje Twój nowy pulpit na próbę. Wpisz `TAK` w 90 s, inaczej wraca pasek Caelestii.
 
+## Aktualizacja ze starej wersji
+
+Wystarczy pobrać nowe repo i uruchomić `install.sh`: installer sam usuwa poprzednią wersję (bez Caelestii),
+przywraca panel Plasmy i zostawia pobrane tapety.
+
+```bash
+rm -rf rice-kde && git clone https://github.com/RedPands2221/rice-kde && cd rice-kde && bash install.sh
+```
+
 ## Powrót
 
 ```bash

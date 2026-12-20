@@ -38,6 +38,10 @@ case "${XDG_CURRENT_DESKTOP:-}" in *KDE*) ;; *) die "Uruchom w sesji KDE Plasma 
 command -v git >/dev/null || sudo pacman -S --needed --noconfirm git || die "Brak gita."
 ok "Arch + KDE Plasma (Wayland)"
 
+# ---------- 1b. old version (rice-kde v1, without caelestia) ----------
+mkdir -p "$STATE"
+bash "$SRC/kde/rice-kde-cleanup-v1" || die "Nie udało się usunąć starej wersji."
+
 # ---------- 2. backup ----------
 say "Kopia zapasowa ustawień KDE -> $BACKUP"
 mkdir -p "$BACKUP"
@@ -96,6 +100,7 @@ systemctl --user daemon-reload
 ok "Pliki na miejscu"
 
 WD="$HOME/Pictures/Wallpapers/rice"
+[ -s "$STATE/walls-dir" ] && WD="$(cat "$STATE/walls-dir")"     # wallpapers left by v1
 if [ -n "$(ls -A "$WD" 2>/dev/null)" ]; then ok "Tapety już są w $WD"
 else
   say "Pobieram tapety (~290 MB)"; mkdir -p "$WD"
@@ -143,6 +148,7 @@ fi
 say "Ustawiam Twój pulpit na stałe"
 systemctl --user stop rice-shell-test.service 2>/dev/null
 touch "$STATE/switched"
+echo 2 > "$STATE/version"
 rm -f "$HOME/.config/autostart/rice-kde.desktop"
 mkdir -p "$HOME/.config/autostart"
 cat > "$HOME/.config/autostart/rice-kde-keys.desktop" <<EOF
